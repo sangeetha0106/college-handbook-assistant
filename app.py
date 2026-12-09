@@ -75,7 +75,7 @@ if "pdf_names" not in st.session_state:
 
 
 # ==========================================
-# 5. EXTRACT TEXT FROM PDF
+# 5. EXTRACT TEXT FROM PDF WITH OCR
 # ==========================================
 
 def extract_pdf(pdf_file):
@@ -93,10 +93,55 @@ def extract_pdf(pdf_file):
 
         for page_number, page in enumerate(document):
 
+            # First try normal PDF text extraction
+
             text = page.get_text("text")
+
+            # Detect scanned pages or pages with
+            # very little selectable text
+
+            if len(text.strip()) < 30:
+
+                st.info(
+                    f"Checking page {page_number + 1} "
+                    f"of {pdf_file.name} using OCR..."
+                )
+
+                try:
+
+                    # Extract text using Tesseract OCR
+
+                    ocr_text_page = page.get_textpage_ocr(
+                        language="eng",
+                        dpi=300,
+                        full=True
+                    )
+
+                    ocr_text = page.get_text(
+                        "text",
+                        textpage=ocr_text_page
+                    )
+
+                    # Use OCR text when it contains
+                    # more readable content
+
+                    if len(ocr_text.strip()) > len(text.strip()):
+                        text = ocr_text
+
+                except Exception as error:
+
+                    st.warning(
+                        f"OCR failed on page "
+                        f"{page_number + 1} of "
+                        f"{pdf_file.name}: {error}"
+                    )
+
+                    # Continue with normal text if available
 
             if not text.strip():
                 continue
+
+            # Divide text into paragraphs
 
             paragraphs = [
                 p.strip()
@@ -122,7 +167,10 @@ def extract_pdf(pdf_file):
 
                 else:
 
-                    current_chunk += " " + paragraph
+                    if current_chunk:
+                        current_chunk += " " + paragraph
+                    else:
+                        current_chunk = paragraph
 
             if current_chunk.strip():
 
@@ -193,7 +241,7 @@ def search_pdf(question, chunks):
     if not chunks:
         return []
 
-    # Generate question embedding
+    # Create embedding for student question
 
     response = client.models.embed_content(
 
@@ -214,14 +262,14 @@ def search_pdf(question, chunks):
         response.embeddings[0].values
     )
 
-    # Collect document embeddings
+    # Collect all document embeddings
 
     document_embeddings = [
         chunk["embedding"]
         for chunk in chunks
     ]
 
-    # Calculate similarity scores
+    # Calculate similarity
 
     scores = cosine_similarity(
 
@@ -231,7 +279,7 @@ def search_pdf(question, chunks):
 
     ).flatten()
 
-    # Select four most relevant sections
+    # Find four most relevant sections
 
     top_indices = scores.argsort()[-4:][::-1]
 
@@ -255,7 +303,7 @@ def search_pdf(question, chunks):
 
 
 # ==========================================
-# 8. GENERATE ANSWER WITH SOURCE IDS
+# 8. GENERATE ANSWER WITH SOURCE VALIDATION
 # ==========================================
 
 def generate_answer(question, results):
@@ -272,7 +320,7 @@ def generate_answer(question, results):
 
     source_map = {}
 
-    # Assign source IDs
+    # Assign unique source IDs
 
     for index, result in enumerate(results):
 
@@ -292,7 +340,7 @@ def generate_answer(question, results):
 
         """
 
-    # Create prompt
+    # Create Gemini prompt
 
     prompt = f"""
 
@@ -359,14 +407,14 @@ def generate_answer(question, results):
             []
         )
 
-    # Find source IDs mentioned by Gemini
+    # Find source IDs returned by Gemini
 
     cited_ids = re.findall(
         r"\[(S\d+)\]",
         answer
     )
 
-    # Keep only valid source IDs
+    # Validate source IDs
 
     valid_ids = list(dict.fromkeys(
 
@@ -378,20 +426,19 @@ def generate_answer(question, results):
 
     ))
 
-    # If Gemini does not provide valid citations,
-    # do not display an unverified answer.
+    # Do not show an answer without valid citations
 
     if not valid_ids:
 
         return (
-            "I could not provide a verifiable "
-            "source for this answer. "
-            "Please try rephrasing your question "
-            "or check the uploaded documents.",
+            "I could not provide a verifiable source "
+            "for this answer. Please try rephrasing "
+            "your question or check the handbook.",
             []
         )
 
-    # Replace source IDs with document and page details
+    # Replace source IDs with document names
+    # and actual page numbers
 
     for source_id in valid_ids:
 
@@ -415,7 +462,7 @@ def generate_answer(question, results):
         answer
     )
 
-    # Return only sources cited by Gemini
+    # Return only cited sources
 
     cited_sources = [
 
@@ -472,7 +519,7 @@ if uploaded_files:
         progress = st.progress(0)
 
         with st.spinner(
-            "Extracting text and creating embeddings..."
+            "Extracting PDF text and generating embeddings..."
         ):
 
             total_files = len(uploaded_files)
@@ -483,7 +530,7 @@ if uploaded_files:
 
                 try:
 
-                    # Extract PDF text
+                    # Extract text, using OCR when needed
 
                     extracted_chunks = extract_pdf(
                         uploaded_file
@@ -494,12 +541,12 @@ if uploaded_files:
                         st.warning(
                             f"No readable text found in "
                             f"{uploaded_file.name}. "
-                            "It may be a scanned PDF."
+                            "Check whether OCR can read the PDF."
                         )
 
                         continue
 
-                    # Generate embeddings
+                    # Generate semantic embeddings
 
                     embedded_chunks = add_embeddings(
                         extracted_chunks
@@ -528,7 +575,7 @@ if uploaded_files:
                     (file_index + 1) / total_files
                 )
 
-        # Save processed documents
+        # Save successfully processed documents
 
         st.session_state.chunks = all_chunks
 
@@ -605,7 +652,7 @@ if st.session_state.chunks:
 
             try:
 
-                # Search relevant sections
+                # Search relevant document sections
 
                 results = search_pdf(
 
@@ -615,7 +662,7 @@ if st.session_state.chunks:
 
                 )
 
-                # Generate answer and cited sources
+                # Generate answer with citations
 
                 answer, cited_sources = generate_answer(
 
@@ -715,5 +762,6 @@ st.divider()
 st.caption(
     "AI-Powered College Handbook Assistant | "
     "Python | Streamlit | Gemini API | "
-    "PyMuPDF | Semantic Search | Source Validation"
+    "PyMuPDF | Tesseract OCR | Semantic Search | "
+    "Source Validation"
 )
