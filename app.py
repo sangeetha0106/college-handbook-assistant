@@ -1,29 +1,45 @@
 
 import streamlit as st
-import fitz
+import pymupdf as fitz
 import os
+
 from dotenv import load_dotenv
 from google import genai
+
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
-# Load API key
+
+# --------------------------------
+# 1. LOAD GEMINI API KEY
+# --------------------------------
+
 load_dotenv()
 
 API_KEY = os.getenv("GEMINI_API_KEY")
 
-# Configure Gemini
-if API_KEY:
-    client = genai.Client(api_key=API_KEY)
+if not API_KEY:
+    st.error("Gemini API key not found. Check your .env file.")
+    st.stop()
 
-# Page configuration
+client = genai.Client(api_key=API_KEY)
+
+
+# --------------------------------
+# 2. PAGE CONFIGURATION
+# --------------------------------
+
 st.set_page_config(
     page_title="College Handbook AI",
     page_icon="📚",
     layout="centered"
 )
 
-# Website heading
+
+# --------------------------------
+# 3. WEBSITE HEADING
+# --------------------------------
+
 st.title("📚 AI College Handbook Assistant")
 
 st.write(
@@ -31,14 +47,25 @@ st.write(
     "about attendance, exams, internships and more."
 )
 
-# Store PDF information
+
+# --------------------------------
+# 4. SESSION STATE
+# --------------------------------
+
 if "chunks" not in st.session_state:
     st.session_state.chunks = []
 
 if "history" not in st.session_state:
     st.session_state.history = []
 
-# Function to extract PDF text
+if "pdf_name" not in st.session_state:
+    st.session_state.pdf_name = None
+
+
+# --------------------------------
+# 5. EXTRACT TEXT FROM PDF
+# --------------------------------
+
 def extract_pdf(pdf_file):
 
     document = fitz.open(
@@ -55,7 +82,6 @@ def extract_pdf(pdf_file):
         if not text.strip():
             continue
 
-        # Split page text into smaller sections
         paragraphs = [
             p.strip()
             for p in text.split("\n")
@@ -70,7 +96,7 @@ def extract_pdf(pdf_file):
 
                 if current_chunk:
                     chunks.append({
-                        "text": current_chunk,
+                        "text": current_chunk.strip(),
                         "page": page_number + 1
                     })
 
@@ -80,6 +106,7 @@ def extract_pdf(pdf_file):
                 current_chunk += " " + paragraph
 
         if current_chunk.strip():
+
             chunks.append({
                 "text": current_chunk.strip(),
                 "page": page_number + 1
@@ -90,10 +117,19 @@ def extract_pdf(pdf_file):
     return chunks
 
 
-# Function to search relevant PDF information
+# --------------------------------
+# 6. SEARCH RELEVANT PDF CONTENT
+# --------------------------------
+
 def search_pdf(question, chunks):
 
-    documents = [chunk["text"] for chunk in chunks]
+    if not chunks:
+        return []
+
+    documents = [
+        chunk["text"]
+        for chunk in chunks
+    ]
 
     vectorizer = TfidfVectorizer(
         stop_words="english"
@@ -101,14 +137,15 @@ def search_pdf(question, chunks):
 
     matrix = vectorizer.fit_transform(documents)
 
-    question_vector = vectorizer.transform([question])
+    question_vector = vectorizer.transform(
+        [question]
+    )
 
     scores = cosine_similarity(
         question_vector,
         matrix
     ).flatten()
 
-    # Select the four most relevant sections
     top_indices = scores.argsort()[-4:][::-1]
 
     results = []
@@ -116,6 +153,7 @@ def search_pdf(question, chunks):
     for index in top_indices:
 
         if scores[index] > 0:
+
             results.append({
                 "text": chunks[index]["text"],
                 "page": chunks[index]["page"]
@@ -124,53 +162,69 @@ def search_pdf(question, chunks):
     return results
 
 
-# Function to generate AI answer
+# --------------------------------
+# 7. GENERATE AI ANSWER USING GEMINI
+# --------------------------------
+
 def generate_answer(question, results):
 
     if not results:
-        return "I could not find relevant information in the uploaded handbook.", []
+
+        return (
+            "I could not find this information "
+            "in your uploaded handbook."
+        )
 
     context = ""
 
     for result in results:
+
         context += (
-            f"\n[Page {result['page']}]\n"
+            f"\n[PAGE NUMBER: {result['page']}]\n"
             f"{result['text']}\n"
         )
 
     prompt = f"""
-    You are a college handbook assistant.
+    You are an accurate college handbook assistant.
 
-    Answer the student's question using ONLY the
-    information provided in the handbook extracts.
+    Answer the student's question using ONLY
+    the information provided in the handbook extracts.
 
-    Rules:
-    1. Do not invent information.
-    2. If the answer is not available, clearly say so.
-    3. Give a simple and understandable answer.
-    4. Mention the relevant page numbers.
-    5. Do not use outside knowledge.
+    IMPORTANT RULES:
 
-    HANDBOOK INFORMATION:
+    1. Never invent information.
+    2. Never use outside knowledge.
+    3. If the answer is unavailable, say:
+       "This information was not found in the handbook."
+    4. Give simple and clear answers.
+    5. Include page citations like [Page 12].
+    6. Cite only pages that directly support the answer.
+    7. If information is incomplete, explain that.
+    8. Do not guess dates, percentages or rules.
+
+    HANDBOOK EXTRACTS:
+
     {context}
 
     STUDENT QUESTION:
+
     {question}
+
+    Write the answer with relevant page citations.
     """
 
     response = client.models.generate_content(
-        model="gemini-3.8-flash",
-        contents=prompt
-    )
+    model="gemini-3.5-flash-lite",
+    contents=prompt
+)
 
-    pages = sorted(set(
-        result["page"] for result in results
-    ))
-
-    return response.text, pages
+    return response.text
 
 
-# PDF upload section
+# --------------------------------
+# 8. PDF UPLOAD SECTION
+# --------------------------------
+
 st.header("1. Upload your handbook")
 
 uploaded_file = st.file_uploader(
@@ -185,32 +239,45 @@ if uploaded_file is not None:
         with st.spinner("Reading your handbook..."):
 
             try:
-                st.session_state.chunks = extract_pdf(
-                    uploaded_file
-                )
 
+                chunks = extract_pdf(uploaded_file)
+
+                st.session_state.chunks = chunks
                 st.session_state.history = []
+                st.session_state.pdf_name = uploaded_file.name
 
-                if st.session_state.chunks:
+                if chunks:
+
                     st.success(
                         f"PDF processed successfully! "
-                        f"{len(st.session_state.chunks)} "
-                        "sections extracted."
+                        f"{len(chunks)} sections extracted."
                     )
+
                 else:
+
                     st.warning(
                         "No readable text found. "
                         "The PDF may be scanned."
                     )
 
             except Exception as error:
-                st.error(f"PDF error: {error}")
+
+                st.error(
+                    f"PDF processing error: {error}"
+                )
 
 
-# Question and answer section
+# --------------------------------
+# 9. QUESTION AND ANSWER SECTION
+# --------------------------------
+
 st.header("2. Ask your question")
 
 if st.session_state.chunks:
+
+    st.success(
+        f"Active handbook: {st.session_state.pdf_name}"
+    )
 
     question = st.chat_input(
         "Ask something about your handbook..."
@@ -221,41 +288,79 @@ if st.session_state.chunks:
         with st.spinner("Finding your answer..."):
 
             try:
+
                 results = search_pdf(
                     question,
                     st.session_state.chunks
                 )
 
-                answer, pages = generate_answer(
+                answer = generate_answer(
                     question,
                     results
                 )
 
                 st.session_state.history.append({
+
                     "question": question,
+
                     "answer": answer,
-                    "pages": pages
+
+                    "sources": results
+
                 })
 
             except Exception as error:
-                st.error(f"Something went wrong: {error}")
 
-    # Display previous conversations
+                st.error(
+                    f"Something went wrong: {error}"
+                )
+
+
+    # --------------------------------
+    # 10. DISPLAY CHAT HISTORY
+    # --------------------------------
+
     for chat in st.session_state.history:
 
         with st.chat_message("user"):
+
             st.write(chat["question"])
 
-        with st.chat_message("assistant"):
-            st.write(chat["answer"])
 
-            if chat["pages"]:
-                st.caption(
-                    "Source pages: "
-                    + ", ".join(map(str, chat["pages"]))
-                )
+        with st.chat_message("assistant"):
+
+            st.markdown(chat["answer"])
+
+            if chat["sources"]:
+
+                with st.expander(
+                    "📖 View handbook sources"
+                ):
+
+                    for source in chat["sources"]:
+
+                        st.markdown(
+                            f"**Page {source['page']}**"
+                        )
+
+                        st.write(source["text"])
+
+                        st.divider()
+
+
+    # --------------------------------
+    # 11. CLEAR CHAT
+    # --------------------------------
+
+    if st.button("Clear Chat"):
+
+        st.session_state.history = []
+
+        st.rerun()
+
 
 else:
+
     st.info(
         "Please upload and process a handbook "
         "before asking questions."
